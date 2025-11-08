@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Offline ChatGPT-style Content Detector</title>
+<style>
+  :root{--bg:#000;--panel:#071018;--muted:#9aa3ad;--accent:#00e6ff;--good:#7ee787;--bad:#ff7b7b}
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,Arial;background:var(--bg);color:#eaf6ff}
+  .wrap{max-width:960px;margin:18px auto;padding:18px}
+  header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
+  h1{margin:0;color:var(--accent);font-size:20px}
+  .panel{background:linear-gradient(180deg,var(--panel),#04060a);padding:14px;border-radius:12px;border:1px solid rgba(255,255,255,0.03)}
+  textarea{width:100%;min-height:180px;padding:12px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:#02101a;color:#eaf6ff;resize:vertical}
+  input[type="text"]{width:100%;padding:10px;border-radius:8px;border:1px solid rgba(255,255,255,0.04);background:#02101a;color:#eaf6ff}
+  .row{display:flex;gap:8px;margin-top:10px}
+  button{background:var(--accent);border:none;padding:10px 12px;border-radius:8px;color:#001;cursor:pointer;font-weight:700}
+  button.ghost{background:transparent;border:1px solid rgba(255,255,255,0.04);color:var(--muted)}
+  .small{font-size:13px;color:var(--muted)}
+  .result-area{display:flex;gap:12px;margin-top:12px;align-items:flex-start}
+  .score-card{width:220px;padding:12px;border-radius:10px;background:rgba(255,255,255,0.02);text-align:center}
+  .bar{height:14px;border-radius:8px;background:#06141a;overflow:hidden;margin-top:8px}
+  .bar-inner{height:100%;width:0%;background:linear-gradient(90deg,var(--accent),#7fffd4);transition:width 600ms ease}
+  .features{flex:1;padding:12px;border-radius:10px;background:rgba(255,255,255,0.02)}
+  .feat{display:flex;justify-content:space-between;padding:8px 6px;border-bottom:1px dashed rgba(255,255,255,0.02)}
+  .muted{color:var(--muted)}
+  .history{margin-top:12px;padding:10px;border-radius:8px;background:rgba(255,255,255,0.01);max-height:160px;overflow:auto}
+  .hist-item{padding:6px;border-bottom:1px dashed rgba(255,255,255,0.02);cursor:pointer}
+  .hint{margin-top:8px;color:var(--muted);font-size:13px}
+  footer{margin-top:14px;color:var(--muted);font-size:13px;text-align:center}
+  .flex-between{display:flex;justify-content:space-between;align-items:center}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Offline ChatGPT-Style Detector</h1>
+      <div class="small">Paste text or (paste page HTML) — offline heuristics, not a proof.</div>
+    </header>
+
+    <div class="panel">
+      <label class="small">Paste text to analyze</label>
+      <textarea id="inputText" placeholder="Paste article text, essay, webpage text, etc."></textarea>
+
+      <div class="row" style="margin-top:10px">
+        <button id="analyzeBtn">Analyze ▶</button>
+        <button id="clearBtn" class="ghost">Clear</button>
+        <button id="exportBtn" class="ghost">Export result</button>
+      </div>
+
+      <div class="hint">Tip: If you want to analyze a web page, paste the page's visible text (select on the page → copy → paste here). Automatic URL fetching may be blocked by CORS if you try to load a remote page directly.</div>
+
+      <div class="result-area">
+        <div class="score-card panel">
+          <div style="font-size:14px;color:var(--muted)">AI-likeness score</div>
+          <div id="scoreLarge" style="font-size:40px;margin-top:6px">—</div>
+          <div class="bar"><div id="barInner" class="bar-inner"></div></div>
+          <div id="verdict" class="small muted" style="margin-top:8px">—</div>
+        </div>
+
+        <div class="features">
+          <div class="flex-between">
+            <strong>Feature breakdown</strong>
+            <div class="small muted">Hover rows for notes</div>
+          </div>
+          <div id="featuresList" style="margin-top:8px"></div>
+          <div class="hint">Interpretation: higher score → more AI-like. Use context and human judgment — not a court of truth.</div>
+        </div>
+      </div>
+
+      <div style="margin-top:12px" class="small">
+        <div class="flex-between">
+          <div>History</div>
+          <div>
+            <button id="clearHistory" class="ghost">Clear</button>
+          </div>
+        </div>
+        <div id="history" class="history"></div>
+      </div>
+    </div>
+
+    <footer>Built offline — heuristics used: lexical diversity, n-gram repetition, sentence-length variance, punctuation patterns, and presence of known AI phrases.</footer>
+  </div>
+
+<script>
+/* Offline ChatGPT-Style Detector
+   Heuristics used:
+   - AI phrase check (e.g. "As an AI language model")
+   - Type-token ratio (TTR): lower diversity → more AI-like (weighted)
+   - Average sentence length variance: low variance = more "even" phrasing (LM-like)
+   - 3-gram repetition rate: repeated n-grams indicate generated text
+   - Punctuation density: AI may use consistent punctuation patterns
+   - Stopword ratio & connector density (overuse of linking phrases can be LM-like)
+   - Formality / modal verbs rate
+   Outputs a combined score 0-100 with breakdown.
+
+   IMPORTANT: This is a statistical heuristic. It is not proof.
+*/
+
+const inputEl = document.getElementById('inputText');
+const analyzeBtn = document.getElementById('analyzeBtn');
+const clearBtn = document.getElementById('clearBtn');
+const exportBtn = document.getElementById('exportBtn');
+const featuresList = document.getElementById('featuresList');
+const scoreLarge = document.getElementById('scoreLarge');
+const barInner = document.getElementById('barInner');
+const verdictEl = document.getElementById('verdict');
+const historyEl = document.getElementById('history');
+const clearHistoryBtn = document.getElementById('clearHistory');
+
+// History storage key
+const HKEY = 'ai_detector_history_v1';
+
+// small utility functions
+function tokenize(text){
+  return text.split(/\s+/).map(t => t.trim()).filter(Boolean);
+}
+function sentences(text){
+  // naive sentence splitter
+  return text.split(/[.!?]+/).map(s=>s.trim()).filter(Boolean);
+}
+function ngrams(tokens, n){
+  const arr=[];
+  for(let i=0;i<=tokens.length-n;i++){
+    arr.push(tokens.slice(i,i+n).join(' '));
+  }
+  return arr;
+}
+function uniqueCount(arr){
+  return new Set(arr).size;
+}
+function clamp01(x){ return Math.max(0,Math.min(1,x)); }
+function pct(x){ return Math.round(x*100); }
+
+// feature calculators
+function checkAIPhrases(text){
+  const phrases = [
+    'as an ai language model',
+    'as an ai',
+    'i am an ai',
+    'as a language model',
+    'i cannot browse',
+    'i do not have access to',
+    'i do not have browsing capability'
+  ];
+  const t = text.toLowerCase();
+  let found=[];
+  for(const p of phrases) if(t.includes(p)) found.push(p);
+  return found;
+}
+
+function lexicalDiversity(tokens){
+  if(tokens.length===0) return 1;
+  const uniques = uniqueCount(tokens.map(t => t.toLowerCase()));
+  return uniques / tokens.length; // TTR
+}
+
+function sentenceLengthStats(sents){
+  if(sents.length===0) return {avg:0,sd:0};
+  const lengths = sents.map(s=>tokenize(s).length || 0);
+  const avg = lengths.reduce((a,b)=>a+b,0)/lengths.length;
+  const sd = Math.sqrt(lengths.reduce((a,b)=>a+(b-avg)**2,0)/lengths.length);
+  return {avg,sd};
+}
+
+function ngramRepetitionRate(tokens, n=3){
+  if(tokens.length < n*2) return 0;
+  const ng = ngrams(tokens.map(t=>t.toLowerCase()), n);
+  const total = ng.length;
+  const uniq = uniqueCount(ng);
+  const repeats = total - uniq;
+  return repeats / Math.max(1,total);
+}
+
+function punctuationDensity(text){
+  const punctuation = text.match(/[,.!?;:]/g) || [];
+  const words = tokenize(text).length || 1;
+  return punctuation.length / words;
+}
+
+function stopwordRatio(tokens){
+  const stops = new Set(['the','is','in','and','to','a','of','for','that','it','on','with','as','are','this','be','by','or','an','which']);
+  const total = tokens.length || 1;
+  const cnt = tokens.filter(t => stops.has(t.toLowerCase())).length;
+  return cnt / total;
+}
+
+function modalVerbRate(tokens){
+  const modals = new Set(['can','could','may','might','should','would','must','will','shall']);
+  const total = tokens.length || 1;
+  const cnt = tokens.filter(t => modals.has(t.toLowerCase())).length;
+  return cnt / total;
+}
+
+// combined scoring function
+function scoreText(text){
+  const raw = text.replace(/\s+/g,' ').trim();
+  const tokens = tokenize(raw);
+  const sents = sentences(raw);
+  const lower = raw.toLowerCase();
+
+  // compute features
+  const foundPhrases = checkAIPhrases(raw);
+  const ttr = lexicalDiversity(tokens);            // higher diversity => more human -> flip later
+  const sentStats = sentenceLengthStats(sents);    // sd: higher variance -> more human
+  const nrep3 = ngramRepetitionRate(tokens, 3);    // higher repetition => more AI-like
+  const punctDensity = punctuationDensity(raw);    // moderate values expected; extremes flagged
+  const stopRatio = stopwordRatio(tokens);         // very high stopword ratio may signal simpler text
+  const modalRate = modalVerbRate(tokens);
+
+  // map features to [0,1] 'AI-likeness' signals
+  // Heuristics — tuned roughly:
+  const phraseSignal = clamp01(foundPhrases.length > 0 ? 1 : 0);
+  const ttrSignal = clamp01(1 - ttr); // low TTR -> higher AI signal
+  const sentVarSignal = clamp01(1 - Math.tanh(sentStats.sd / Math.max(1, Math.log(tokens.length+1)))); // low sd => AI
+  const ngramSignal = clamp01(nrep3 * 4); // amplify small repetition
+  const punctSignal = clamp01((punctDensity - 0.05) * 8); // too little punctuation -> higher AI signal (very heuristic)
+  const stopSignal = clamp01((stopRatio - 0.22) * 3); // above ~22% stopwords -> possible simple / LM style
+  const modalSignal = clamp01((modalRate - 0.02)*10); // overuse of modals might be LM-like
+
+  // weights (sum to 1)
+  const weights = {
+    phrase: 0.30,
+    ttr:    0.20,
+    ngram:  0.18,
+    sentVar:0.12,
+    punct:  0.07,
+    stop:   0.07,
+    modal:  0.06
+  };
+
+  // combined score
+  const combined = phraseSignal*weights.phrase
+                 + ttrSignal*weights.ttr
+                 + ngramSignal*weights.ngram
+                 + sentVarSignal*weights.sentVar
+                 + punctSignal*weights.punct
+                 + stopSignal*weights.stop
+                 + modalSignal*weights.modal;
+
+  // scale to 0-100
+  const score = Math.round(clamp01(combined) * 100);
+
+  // return breakdown for display
+  return {
+    score, scoreRaw: combined,
+    features: {
+      foundPhrases, ttr, tokens: tokens.length, sents: sents.length,
+      sentAvg: sentStats.avg.toFixed(2), sentSd: sentStats.sd.toFixed(2),
+      ngram3Rate: nrep3, punctDensity: punctDensity.toFixed(3),
+      stopRatio: stopRatio.toFixed(3), modalRate: modalRate.toFixed(3),
+      signals: { phraseSignal, ttrSignal, ngramSignal, sentVarSignal, punctSignal, stopSignal, modalSignal },
+      weights
+    }
+  };
+}
+
+// UI rendering
+function renderFeatures(b){
+  const f = b.features;
+  const s = b.score;
+  featuresList.innerHTML = '';
+  const rows = [
+    {k:'AI phrases', v: f.foundPhrases.length ? f.foundPhrases.join(', ') : 'None', note:'Exact tell-tale phrases (strong evidence)'},
+    {k:'Type-token ratio (TTR)', v: (f.ttr).toFixed(3) , note:'Lower TTR (less unique words) often seen in generated text'},
+    {k:'3-gram repetition rate', v: (f.ngram3Rate).toFixed(3), note:'Repeated 3-word sequences indicate LM repetition patterns'},
+    {k:'Sentence variance (sd)', v: f.sentSd , note:'Low variance = very even sentence lengths (LM-like); humans vary more'},
+    {k:'Punctuation density', v: f.punctDensity , note:'Very low punctuation or unnaturally even punctuation can be a sign'},
+    {k:'Stopword ratio', v: f.stopRatio , note:'High use of common stopwords can indicate simpler LM output'},
+    {k:'Modal verb rate', v: f.modalRate , note:'Overuse of modal verbs (can, could, should) sometimes appears in AI text'}
+  ];
+  // show each with a small bar for its contribution
+  rows.forEach(r=>{
+    const div = document.createElement('div');
+    div.className = 'feat';
+    div.title = r.note;
+    const left = document.createElement('div'); left.innerHTML = `<strong>${r.k}</strong><div class="muted" style="font-size:12px">${r.note}</div>`;
+    const right = document.createElement('div'); right.style.textAlign='right';
+    right.innerHTML = `<div style="font-weight:700">${r.v}</div>`;
+    div.appendChild(left); div.appendChild(right);
+    featuresList.appendChild(div);
+  });
+}
+
+// history management
+function loadHistory(){
+  try { return JSON.parse(localStorage.getItem(HKEY) || '[]'); } catch(e){ return []; }
+}
+function saveHistory(arr){ localStorage.setItem(HKEY, JSON.stringify(arr)); }
+function pushHistory(item){
+  const arr = loadHistory();
+  arr.unshift(item);
+  if(arr.length>200) arr.length = 200;
+  saveHistory(arr);
+  renderHistory();
+}
+function renderHistory(){
+  const arr = loadHistory();
+  historyEl.innerHTML = '';
+  if(arr.length===0){ historyEl.innerHTML = '<div class="small muted">No history yet</div>'; return; }
+  arr.forEach((h, i)=>{
+    const d = document.createElement('div'); d.className='hist-item';
+    d.innerHTML = `<div><strong>${h.score}% — ${h.when}</strong></div><div class="small muted">${h.snippet}</div>`;
+    d.onclick = ()=> {
+      inputEl.value = h.fullText;
+      analyzeText(h.fullText);
+    };
+    historyEl.appendChild(d);
+  });
+}
+renderHistory();
+
+function analyzeText(text){
+  const trimmed = text.trim();
+  if(!trimmed) { alert('Please paste some text to analyze.'); return; }
+  const result = scoreText(trimmed);
+  scoreLarge.textContent = result.score + '%';
+  barInner.style.width = result.score + '%';
+  // verdict
+  let verdict = 'Likely Human';
+  if (result.score >= 80) verdict = 'Very likely AI-generated';
+  else if (result.score >= 60) verdict = 'Likely AI-generated';
+  else if (result.score >= 40) verdict = 'Possibly AI-generated';
+  else verdict = 'Likely Human-authored';
+  verdictEl.textContent = verdict;
+  renderFeatures(result);
+
+  // push to history (snippet)
+  pushHistory({
+    when: new Date().toLocaleString(),
+    score: result.score,
+    snippet: trimmed.slice(0,140).replace(/\n/g,' ')+ (trimmed.length>140 ? '…' : ''),
+    fullText: trimmed
+  });
+
+  // make export available
+  lastResult = { meta: result, text: trimmed, verdict };
+}
+
+let lastResult = null;
+
+analyzeBtn.addEventListener('click', ()=> analyzeText(inputEl.value));
+clearBtn.addEventListener('click', ()=> {
+  inputEl.value = '';
+  scoreLarge.textContent = '—';
+  barInner.style.width = '0%';
+  verdictEl.textContent = '—';
+  featuresList.innerHTML = '';
+});
+clearHistoryBtn.addEventListener('click', ()=> {
+  if(confirm('Clear history?')) { localStorage.removeItem(HKEY); renderHistory(); }
+});
+
+exportBtn.addEventListener('click', ()=>{
+  if(!lastResult){ alert('Nothing to export — analyze something first.'); return; }
+  const payload = { when: new Date().toISOString(), verdict: lastResult.verdict, score: lastResult.meta.score, features: lastResult.meta.features, text: lastResult.text };
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type:'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url; a.download = 'ai_detection_result.json'; a.click();
+  URL.revokeObjectURL(url);
+});
+
+// initial small sample
+inputEl.value = `Paste here any text. Example checks: look for "As an AI language model" or repetition. This tool is a heuristic estimator — it cannot prove origin.`;
+
+</script>
+</body>
+</html>
